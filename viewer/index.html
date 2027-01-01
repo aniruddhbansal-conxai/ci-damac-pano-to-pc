@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pano → point cloud viewer</title>
+<style>
+  :root { --bg: #15171a; --panel: #1f2226; --line: #33373d; --text: #e6e6e6; --muted: #9aa0a6; --accent: #ffcc33; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, sans-serif; }
+  #app { display: grid; grid-template-columns: 300px 1fr 540px; height: 100%; }
+  #side, #right { background: var(--panel); overflow-y: auto; padding: 12px; }
+  #side { border-right: 1px solid var(--line); }
+  #right { border-left: 1px solid var(--line); }
+  #view { position: relative; }
+  canvas#gl { display: block; width: 100%; height: 100%; }
+  h1 { font-size: 15px; margin: 0 0 4px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 6px; }
+  label { display: flex; align-items: center; gap: 6px; margin: 3px 0; cursor: pointer; }
+  select, input[type=range] { width: 100%; }
+  select { background: #2a2e33; color: var(--text); border: 1px solid var(--line); padding: 4px; border-radius: 4px; }
+  .muted { color: var(--muted); }
+  .row { display: flex; justify-content: space-between; gap: 8px; }
+  .help { color: var(--muted); font-size: 12px; }
+  .help b { color: var(--text); }
+  #hud { position: absolute; left: 10px; bottom: 10px; background: rgba(0,0,0,.55); padding: 6px 10px; border-radius: 4px; pointer-events: none; }
+  #loading { position: absolute; right: 10px; top: 10px; background: rgba(0,0,0,.6); padding: 4px 10px; border-radius: 4px; display: none; }
+  canvas.pano { width: 100%; border: 1px solid var(--line); border-radius: 3px; margin-top: 4px; cursor: crosshair; }
+  #crops { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  #crops figure { margin: 0; }
+  #crops canvas { width: 100%; border: 1px solid var(--line); border-radius: 3px; }
+  #crops figcaption { font-size: 11px; color: var(--muted); }
+  table.m { border-collapse: collapse; width: 100%; font-size: 12px; }
+  table.m th, table.m td { border-bottom: 1px solid var(--line); padding: 3px 4px; text-align: right; }
+  table.m th:first-child, table.m td:first-child { text-align: left; color: var(--muted); }
+  table.m td.best { color: #7CFC9A; font-weight: 600; }
+  #depthGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  #depthGrid img { width: 100%; border: 1px solid var(--line); border-radius: 3px; }
+  #depthGrid div { font-size: 11px; color: var(--muted); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+  button { background: #2a2e33; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; cursor: pointer; }
+</style>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+</head>
+<body>
+<div id="app">
+  <div id="side">
+    <h1>Pano → point cloud</h1>
+    <div class="muted" id="capinfo">loading…</div>
+
+    <h2>Layers</h2>
+    <label><input type="checkbox" id="L_cams" checked> Cameras (scan points)</label>
+    <label><input type="checkbox" id="L_anchors" checked> Sparse anchors (stage 2) of run</label>
+    <select id="anchorRun"></select>
+    <div id="runLayers"></div>
+    <label><input type="checkbox" id="L_raycast"> Matterport raycasts (eval only)</label>
+    <label><input type="checkbox" id="L_rays" checked> Rays of the selection</label>
+
+    <h2>Optimal view (which camera analyses each surface)</h2>
+    <label><input type="checkbox" id="L_vmesh"> <b>Surface mesh by owning camera</b> (run E surface + clean-up)</label>
+    <label style="margin-left:18px"><input type="checkbox" id="vmMargin"> margin of the selected camera (yellow)</label>
+    <label style="margin-left:18px"><input type="checkbox" id="vmPhoto"> photo colours instead of camera colours</label>
+    <div class="help" id="vmHelp">Each triangle in the colour of the camera that analyses it (same colour as the camera sphere), grey = no camera.
+      Select a camera (click it, or a surface): its region stays in colour, the rest goes dim grey; right panel: its 360° image with the same region outlined.
+      Ownership = the cleaned masks of the images, so 3D and image agree.</div>
+    <label style="margin-top:6px"><input type="checkbox" id="L_views"> Older variants: surface voxels (5 cm) by owning camera</label>
+    <select id="viewsVar"></select>
+    <div class="help" id="viewsHelp">Colour = owning camera (camera spheres take the same colour). Select a camera: its own surface in its colour,
+      the shared margin in yellow, the rest grey. Click a surface point: selects the camera responsible for it.</div>
+
+    <h2>Anchor colour</h2>
+    <select id="anchorColour">
+      <option value="rgb">Image colour</option>
+      <option value="npanos">Number of panos seeing it</option>
+      <option value="height">Height</option>
+    </select>
+
+    <h2>Cut (height above lowest floor)</h2>
+    <div class="row"><span>below</span><span id="zminv"></span></div>
+    <input type="range" id="zmin" min="-1" max="9" step="0.05" value="-1">
+    <div class="row"><span>above</span><span id="zmaxv"></span></div>
+    <input type="range" id="zmax" min="-1" max="9" step="0.05" value="9">
+    <div class="row" style="margin-top:4px">
+      <button id="floor0">Floor 0</button><button id="floor1">Floor 1</button><button id="floorAll">All</button>
+    </div>
+
+    <h2>Point size</h2>
+    <input type="range" id="psize" min="1" max="8" step="0.5" value="2">
+
+    <h2>Select</h2>
+    <select id="camA"></select>
+    <div style="height:4px"></div>
+    <select id="camB"></select>
+    <div style="height:6px"></div>
+    <button id="clearSel">Clear selection</button>
+
+    <h2>How to use</h2>
+    <div class="help">
+      <b>Click a camera</b> (sphere) = camera A, <b>shift-click</b> = camera B: rays from both cameras to their shared anchors.<br>
+      <b>Click an anchor</b>: back-rays from every pano that saw it, and its pixel in each pano (right panel).<br>
+      <b>Click in a pano image</b> (right): the nearest observation in that pano is selected.<br>
+      Drag = rotate, right-drag = pan, wheel = zoom. <b>F</b> = focus on selection.
+    </div>
+    <h2>Legend</h2>
+    <div class="help">
+      <span class="swatch" style="background:#4da3ff"></span>camera floor 0
+      <span class="swatch" style="background:#ff8c42"></span>floor 1 (arrow = direction of the pano's image centre)<br>
+      <span class="swatch" style="background:#ffcc33"></span>selection / shared anchors<br>
+      <span class="swatch" style="background:#ff4d6d"></span>raycast hits (evaluation only)<br>
+      <span class="swatch" style="background:#ffcc33"></span>optimal view: shared margin of the selected camera
+    </div>
+  </div>
+
+  <div id="view">
+    <canvas id="gl"></canvas>
+    <div id="hud"></div>
+    <div id="loading">loading…</div>
+  </div>
+
+  <div id="right">
+    <div id="vmPanel" style="display:none"><h2 id="vmTitle">Optimal view</h2><div id="vmInfo" class="help"></div>
+      <img id="vmEq" style="width:100%;display:none;cursor:crosshair;border:1px solid var(--line);border-radius:3px;margin-top:4px"></div>
+    <h2>Runs (22 raycast panos, MoGe-2; errors vs Matterport raycasts, evaluation only)</h2>
+    <div id="runTable"></div><div class="help" id="runIdeas"></div>
+    <h2>Depth vs raycast: camera A</h2>
+    <div class="help">Left: metric depth (log colour, 0.5–10 m). Right: error at raycast hits (blue too near, red too far, ±30 cm). Only the 22 raycast panos.</div>
+    <div id="depthGrid" class="muted">select a camera with raycasts</div>
+    <div id="viewsPanel" style="display:none"><h2>Optimal view: camera A</h2><div id="viewsInfo" class="muted"></div><img id="viewsImg" style="width:100%"><img id="viewsEq" style="width:100%;margin-top:4px;display:none"></div>
+    <h2>Camera A</h2><div id="infoA" class="muted">none</div><canvas class="pano" id="panoA" width="1024" height="512"></canvas>
+    <h2>Camera B</h2><div id="infoB" class="muted">none</div><canvas class="pano" id="panoB" width="1024" height="512"></canvas>
+    <h2>Selected anchor</h2><div id="infoP" class="muted">none</div>
+    <div id="crops"></div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from './vendor/OrbitControls.js';
+import { PLYLoader } from './vendor/PLYLoader.js';
+
+const DATA = 'data/' + (new URLSearchParams(location.search).get('capture') || 'T243') + '/';
+const $ = id => document.getElementById(id);
+const loading = on => $('loading').style.display = on ? 'block' : 'none';
+
+// ---------- scene ----------
+const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.localClippingEnabled = true;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x15171a);
+const camera = new THREE.PerspectiveCamera(55, 1, 0.05, 500);
+camera.up.set(0, 0, 1);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+const sun = new THREE.DirectionalLight(0xffffff, 0.9); sun.position.set(5, -8, 12); scene.add(sun);
+const clipLo = new THREE.Plane(new THREE.Vector3(0, 0, 1), 1);
+const clipHi = new THREE.Plane(new THREE.Vector3(0, 0, -1), 9);
+renderer.clippingPlanes = [clipLo, clipHi];
+
+function resize() {
+  const el = $('view'); const w = el.clientWidth, h = el.clientHeight;
+  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+
+// ---------- data loading ----------
+async function bin(name) { const r = await fetch(DATA + name); if (!r.ok) throw new Error(name); return r.arrayBuffer(); }
+function readPoints(buf) {
+  const n = new Int32Array(buf, 0, 1)[0];
+  return { n, xyz: new Float32Array(buf, 4, n * 3), rgb: new Uint8Array(buf, 4 + 12 * n, n * 3) };
+}
+
+let meta, cams, anchors, obs, obsStart, obsByPano, zBase = 0;
+const layers = {};
+const sizeUniform = { value: 2 };
+
+function pointsObject(xyz, rgbFloat, size) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(xyz, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(rgbFloat, 3));
+  const m = new THREE.PointsMaterial({ size: size || 0.02, vertexColors: true, sizeAttenuation: true });
+  return new THREE.Points(g, m);
+}
+function toFloatColours(rgb) { const c = new Float32Array(rgb.length); for (let i = 0; i < rgb.length; i++) c[i] = rgb[i] / 255; return c; }
+
+async function init() {
+  loading(true);
+  meta = await (await fetch(DATA + 'meta.json')).json();
+  cams = meta.cameras;
+  zBase = Math.min(...cams.map(c => c.floor_z));
+  $('capinfo').textContent = `${meta.capture}: ${cams.length} panos, runs ${meta.runs.map(r => r.name).join(', ')}`;
+  buildRunUI();
+  for (const id of ['zmin', 'zmax']) { $(id).min = -1; $(id).max = 9; }
+
+  // cameras
+  const camGroup = new THREE.Group();
+  const sg = new THREE.SphereGeometry(0.09, 16, 12);
+  for (const c of cams) {
+    const s = new THREE.Mesh(sg, new THREE.MeshBasicMaterial({ color: c.floor === 0 ? 0x4da3ff : 0xff8c42 }));
+    s.position.set(...c.c); s.userData.cam = c.i; camGroup.add(s);
+    if (c.heading) {                         // direction of the pano's image centre (360 deg pano: reference heading)
+      const d = new THREE.Vector3(c.heading[0], c.heading[1], 0).normalize();
+      const a = new THREE.ArrowHelper(d, new THREE.Vector3(...c.c), 0.45, c.floor === 0 ? 0x4da3ff : 0xff8c42, 0.15, 0.09);
+      a.userData.arrow = true; camGroup.add(a);
+    }
+  }
+  scene.add(camGroup); layers.cams = camGroup;
+
+  await loadAnchors(meta.runs[meta.runs.length - 1].key);
+  if (meta.views) {
+    $('viewsVar').innerHTML = meta.views.map(v => `<option value="${v.key}">${v.name}</option>`).join('');
+    $('L_views').onchange = setViews; $('viewsVar').onchange = setViews;
+  } else { $('L_views').disabled = true; }
+
+  // selection overlays
+  layers.rays = new THREE.Group(); scene.add(layers.rays);
+
+  // camera selectors
+  for (const sel of ['camA', 'camB']) {
+    const s = $(sel); s.innerHTML = `<option value="">${sel === 'camA' ? 'camera A' : 'camera B'}: none</option>` +
+      cams.map(c => `<option value="${c.i}">#${c.index} ${c.room} (floor ${c.floor})${meta.raycast_panos.includes(c.i) ? ' ★' : ''}</option>`).join('');
+  }
+
+  // view
+  const cx = cams.reduce((a, c) => a + c.c[0], 0) / cams.length, cy = cams.reduce((a, c) => a + c.c[1], 0) / cams.length;
+  controls.target.set(cx, cy, zBase + 1);
+  camera.position.set(cx + 6, cy - 18, zBase + 16);
+  resize(); setCut(-1, 9); loading(false);
+}
+
+async function loadAnchors(key) {
+  loading(true);
+  if (layers.anchors) { scene.remove(layers.anchors); layers.anchors.geometry.dispose(); }
+  anchors = readPoints(await bin(`anchors_${key}.bin`));
+  const ob = await bin(`obs_${key}.bin`); const no = new Int32Array(ob, 0, 1)[0];
+  obs = { pt: new Int32Array(ob, 4, no), pano: new Int32Array(ob, 4 + 4 * no, no),
+          x: new Float32Array(ob, 4 + 8 * no, no), y: new Float32Array(ob, 4 + 12 * no, no) };
+  obsStart = new Int32Array(anchors.n + 1);
+  for (let k = 0; k < no; k++) obsStart[obs.pt[k] + 1]++;
+  for (let i = 0; i < anchors.n; i++) obsStart[i + 1] += obsStart[i];
+  obsByPano = cams.map(() => []);
+  for (let k = 0; k < no; k++) obsByPano[obs.pano[k]].push(k);
+  const ap = pointsObject(anchors.xyz, toFloatColours(anchors.rgb), 0.03);
+  ap.visible = $('L_anchors').checked; scene.add(ap); layers.anchors = ap;
+  setAnchorColour($('anchorColour').value); applyPointSize(); selP = null; loading(false);
+}
+
+function buildRunUI() {
+  $('anchorRun').innerHTML = meta.runs.map(r => `<option value="${r.key}">${r.name} (${r.metrics.anchors.toLocaleString()})</option>`).join('');
+  $('anchorRun').value = meta.runs[meta.runs.length - 1].key;
+  $('anchorRun').onchange = async e => { await loadAnchors(e.target.value); refresh(); };
+  $('runLayers').innerHTML = meta.runs.map(r =>
+    `<label><input type="checkbox" id="L_cloud_${r.key}"> Dense cloud ${r.name}</label><label><input type="checkbox" id="L_mesh_${r.key}"> Mesh ${r.name}</label>`).join('');
+  for (const r of meta.runs) for (const k of ['cloud_', 'mesh_'])
+    $('L_' + k + r.key).addEventListener('change', async e => { const o = await ensureLayer(k + r.key); o.visible = e.target.checked; });
+  for (const x of meta.extra_meshes || []) {
+    $('runLayers').insertAdjacentHTML('beforeend', `<label><input type="checkbox" id="L_mesh_${x.key}"> Mesh: ${x.name}</label>`);
+  }
+  for (const x of meta.extra_meshes || [])
+    $('L_mesh_' + x.key).addEventListener('change', async e => { const o = await ensureLayer('mesh_' + x.key); o.visible = e.target.checked; });
+  const rowsDef = [["Depth error median (cm)", "err_median_cm", -1], ["Depth error p90 (cm)", "err_p90_cm", -1], ["Within 5 cm (%)", "within5_pct", 1],
+    ["Floor (cm)", "floor_cm", -1], ["Wall (cm)", "wall_cm", -1], ["Ceiling (cm)", "ceiling_cm", -1], ["Other (cm)", "other_cm", -1], ["4–8 m (cm)", "far_4_8m_cm", -1],
+    ["Anchors", "anchors", 0], ["Kept / rejected / unchecked (%)", null, 0], ["Cloud points (M)", "cloud_M", 0], ["Mesh triangles (M)", "mesh_M", 0]];
+  let h = '<table class="m"><tr><th></th>' + meta.runs.map(r => `<th>${r.name}</th>`).join('') + '</tr>';
+  for (const [label, key, dir] of rowsDef) {
+    const vals = meta.runs.map(r => key ? r.metrics[key] : null);
+    const best = dir === 0 ? null : (dir < 0 ? Math.min(...vals) : Math.max(...vals));
+    h += `<tr><td>${label}</td>` + meta.runs.map((r, i) => {
+      const v = key ? vals[i] : `${Math.round(r.metrics.kept_pct)} / ${Math.round(r.metrics.rejected_pct)} / ${Math.round(r.metrics.unchecked_pct)}`;
+      return `<td class="${best !== null && vals[i] === best ? 'best' : ''}">${typeof v === 'number' ? v.toLocaleString() : v}</td>`; }).join('') + '</tr>';
+  }
+  $('runTable').innerHTML = h + '</table>';
+  $('runIdeas').innerHTML = meta.runs.map(r => `<b>${r.name}</b>: ${r.idea}`).join('<br>');
+}
+
+function drawDepthGrid() {
+  const g = $('depthGrid');
+  if (selA == null || !meta.raycast_panos.includes(selA)) { g.className = 'muted'; g.style.display = 'block'; g.textContent = 'select a camera with raycasts (★ in the list)'; return; }
+  g.className = ''; g.style.display = 'grid';
+  g.innerHTML = meta.runs.map(r => { const m = r.per_pano[selA];
+    return `<div>${r.name}: depth</div><div>${r.name}: error median ${m.median_cm} cm, p90 ${m.p90_cm} cm, within 5 cm ${m.within5_pct} %</div>` +
+      `<img src="${DATA}depth/${r.key}/${selA}.jpg"><img src="${DATA}err/${r.key}/${selA}.jpg">`; }).join('');
+}
+
+// lazily loaded layers
+async function ensureLayer(key) {
+  if (layers[key]) return layers[key];
+  loading(true);
+  if (key.startsWith('cloud_')) {
+    const p = readPoints(await bin(key + '.bin'));
+    layers[key] = pointsObject(p.xyz, toFloatColours(p.rgb), 0.02);
+  } else if (key.startsWith('mesh_')) {
+    const g = await new PLYLoader().loadAsync(DATA + key + '.ply');
+    g.computeVertexNormals();
+    layers[key] = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  } else if (key === 'raycast') {
+    const b = await bin('raycast.bin'); const n = new Int32Array(b, 0, 1)[0];
+    const xyz = new Float32Array(b, 4, n * 3); const c = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { c[3 * i] = 1; c[3 * i + 1] = 0.3; c[3 * i + 2] = 0.43; }
+    layers[key] = pointsObject(xyz, c, 0.015);
+  }
+  scene.add(layers[key]); applyPointSize(); loading(false);
+  return layers[key];
+}
+
+for (const key of ['cams', 'anchors', 'raycast', 'rays']) {
+  $('L_' + key).addEventListener('change', async e => {
+    const obj = await ensureLayer(key); obj.visible = e.target.checked;
+  });
+}
+
+// ---------- optimal view ----------
+let vp = null;                                         // optimal view on the mesh: data/<capture>/vp (tools/build_views_page.py)
+const camColour = i => vp ? new THREE.Color(...vp.meta.cameras[i].colour.map(v => v / 255)) : new THREE.Color().setHSL((i * 0.618034) % 1, 0.75, 0.55);
+async function loadVp() {
+  if (vp) return vp; loading(true);
+  const meta2 = await (await fetch(DATA + 'vp/meta.json')).json();
+  const b = await bin('vp/mesh.bin'); const nv = new Int32Array(b, 0, 1)[0], nf = new Int32Array(b, 4, 1)[0]; let o = 8;
+  const V = new Float32Array(b, o, nv * 3); o += nv * 12; const rgb = new Uint8Array(b, o, nv * 3); o += nv * 3; o += (4 - (nv * 3) % 4) % 4;
+  const F = new Uint32Array(b, o, nf * 3); o += nf * 12; const owner = new Int16Array(b, o, nf); o += nf * 2; const mowner = new Int16Array(b, o, nf);
+  const pos = new Float32Array(nf * 9), photo = new Float32Array(nf * 9);       // non-indexed: one flat colour per triangle
+  for (let t = 0; t < nf; t++) for (let k = 0; k < 3; k++) { const v = F[3 * t + k];
+    for (let a = 0; a < 3; a++) { pos[9 * t + 3 * k + a] = V[3 * v + a]; photo[9 * t + 3 * k + a] = rgb[3 * v + a] / 255; } }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(nf * 9), 3)); g.computeVertexNormals();
+  const obj = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  vp = { meta: meta2, nf, owner, mowner, photo, obj, pick: {} }; scene.add(obj); loading(false);
+  return vp;
+}
+function vmOn() { return $('L_vmesh').checked; }
+function colourVp() {
+  if (!vp) return; const c = vp.obj.geometry.attributes.color.array, ph = vp.photo, pal = cams.map((_, i) => camColour(i));
+  const photo = $('vmPhoto').checked, marg = $('vmMargin').checked;
+  for (let t = 0; t < vp.nf; t++) {
+    const ow = vp.owner[t]; let col = null, mode;              // mode: 0 flat colour, 1 photo, 2 dim grey
+    if (selA == null) { if (photo) mode = 1; else { mode = 0; col = ow >= 0 ? pal[ow] : null; } }
+    else if (ow === selA) { if (photo) mode = 1; else { mode = 0; col = pal[selA]; } }
+    else if (marg && vp.mowner[t] === selA) { mode = 0; col = { r: 1, g: 0.82, b: 0.2 }; }
+    else mode = 2;
+    for (let k = 0; k < 3; k++) { const j = 9 * t + 3 * k;
+      if (mode === 0) { if (col) { c[j] = col.r; c[j + 1] = col.g; c[j + 2] = col.b; } else { c[j] = c[j + 1] = 0.42; c[j + 2] = 0.44; } }
+      else if (mode === 1) { c[j] = ph[j]; c[j + 1] = ph[j + 1]; c[j + 2] = ph[j + 2]; }
+      else { c[j] = c[j + 1] = c[j + 2] = 0.12 + 0.3 * (0.3 * ph[j] + 0.59 * ph[j + 1] + 0.11 * ph[j + 2]); } }
+  }
+  vp.obj.geometry.attributes.color.needsUpdate = true;
+}
+function recolourCams() {
+  const on = vmOn() || viewsOn();
+  layers.cams.children.forEach(s => { if (!s.userData.arrow) s.material.color.set(on ? camColour(s.userData.cam) : (cams[s.userData.cam].floor === 0 ? 0x4da3ff : 0xff8c42)); });
+}
+async function setVmesh() {
+  if (vmOn()) { await loadVp(); vp.obj.visible = true; if ($('L_anchors').checked) { $('L_anchors').checked = false; layers.anchors.visible = false; } colourVp(); }
+  else if (vp) vp.obj.visible = false;
+  recolourCams(); drawVmPanel();
+}
+function drawVmPanel() {
+  if (!vmOn() || !vp) { $('vmPanel').style.display = 'none'; return; }
+  $('vmPanel').style.display = 'block'; const st = vp.meta.stats;
+  const tail = `Surface area ${st.area_m2} m²: one camera claims ${st.one_claim_pct} %, several ${st.several_claims_pct} % (nearest wins), only a margin ${st.margin_only_pct} %, none ${st.unassigned_pct} %.`;
+  if (selA == null) { $('vmTitle').textContent = 'Optimal view: all cameras'; $('vmInfo').innerHTML = 'Select a camera to see its 360° image with its region. ' + tail; $('vmEq').style.display = 'none'; return; }
+  const c = vp.meta.cameras[selA];
+  $('vmTitle').innerHTML = `Optimal view: <span class="swatch" style="background:rgb(${c.colour})"></span> camera #${c.index} ${c.room}`;
+  $('vmInfo').innerHTML = `Owns ${c.owned_m2} m² of surface; ${c.core_pct ?? '–'} % of its 360° image is its own region (outlined), + ${c.margin_pct ?? '–'} % margin (yellow), dark = another camera's job. ` +
+    'Click in the image: selects the camera owning that surface.';
+  if (c.core_pct !== undefined) { $('vmEq').src = `${DATA}vp/eq/${selA}.jpg`; $('vmEq').style.display = 'block'; } else $('vmEq').style.display = 'none';
+  loadPick(selA);
+}
+function loadPick(i) {
+  if (vp.pick[i]) return; const im = new Image();
+  im.onload = () => { const cv = document.createElement('canvas'); cv.width = im.width; cv.height = im.height; const cx = cv.getContext('2d');
+    cx.drawImage(im, 0, 0); vp.pick[i] = { w: im.width, h: im.height, d: cx.getImageData(0, 0, im.width, im.height).data }; };
+  im.src = `${DATA}vp/pick/${i}.png`;
+}
+$('vmEq').addEventListener('click', e => {
+  const pk = selA != null && vp && vp.pick[selA]; if (!pk) return; const r = e.target.getBoundingClientRect();
+  const x = Math.min(pk.w - 1, Math.floor((e.clientX - r.left) / r.width * pk.w)), y = Math.min(pk.h - 1, Math.floor((e.clientY - r.top) / r.height * pk.h));
+  const o = pk.d[4 * (y * pk.w + x)] - 1; if (o >= 0) { selA = o; selP = null; refresh(); }
+});
+$('L_vmesh').onchange = setVmesh; $('vmMargin').onchange = colourVp; $('vmPhoto').onchange = colourVp;
+const views = {};
+async function loadViews(key) {
+  if (views[key]) return views[key];
+  loading(true);
+  const b = await bin(`views_${key}.bin`); const n = new Int32Array(b, 0, 1)[0]; let o = 4;
+  const xyz = new Float32Array(b, o, 3 * n); o += 12 * n;
+  const owner = new Int16Array(b, o, n); o += 2 * n;
+  const face = new Uint8Array(b, o, n); o += n; o += (4 - o % 4) % 4;
+  const ptr = new Int32Array(b, o, cams.length + 1); o += 4 * (cams.length + 1);
+  const midx = new Int32Array(b, o, ptr[cams.length]);
+  const obj = pointsObject(xyz, new Float32Array(3 * n), 0.03); obj.userData.views = key;
+  views[key] = { n, xyz, owner, face, ptr, midx, obj }; loading(false);
+  return views[key];
+}
+function colourViews() {
+  const key = $('viewsVar').value, v = views[key]; if (!v) return;
+  const c = v.obj.geometry.attributes.color.array, pal = cams.map((_, i) => camColour(i));
+  if (selA == null) {
+    for (let k = 0; k < v.n; k++) { const o = v.owner[k];
+      if (o < 0) { c[3 * k] = c[3 * k + 1] = c[3 * k + 2] = 0.25; } else { c[3 * k] = pal[o].r; c[3 * k + 1] = pal[o].g; c[3 * k + 2] = pal[o].b; } }
+  } else {
+    for (let k = 0; k < v.n; k++) { c[3 * k] = c[3 * k + 1] = c[3 * k + 2] = 0.22; }
+    for (let j = v.ptr[selA]; j < v.ptr[selA + 1]; j++) { const k = v.midx[j]; c[3 * k] = 1; c[3 * k + 1] = 0.8; c[3 * k + 2] = 0.2; }
+    for (let k = 0; k < v.n; k++) if (v.owner[k] === selA) { c[3 * k] = pal[selA].r; c[3 * k + 1] = pal[selA].g; c[3 * k + 2] = pal[selA].b; }
+  }
+  v.obj.geometry.attributes.color.needsUpdate = true;
+}
+function viewsOn() { return $('L_views').checked; }
+async function setViews() {
+  for (const v of Object.values(views)) v.obj.visible = false;
+  recolourCams();
+  if (viewsOn()) {
+    const v = await loadViews($('viewsVar').value);
+    if (!v.obj.parent) scene.add(v.obj);
+    v.obj.visible = true; layers.views = v.obj; applyPointSize(); colourViews();
+  } else layers.views = null;
+  drawViewsPanel();
+}
+function drawViewsPanel() {
+  const vm = meta.views && meta.views.find(x => x.key === $('viewsVar').value);
+  if (!viewsOn() || !vm) { $('viewsPanel').style.display = 'none'; return; }
+  $('viewsPanel').style.display = 'block'; const s = vm.summary;
+  const head = `<b>${vm.name}</b>: ${vm.idea}. ${s.regions} regions, ${s.faces_to_process} of ${s.faces} faces to process, median ${s.core_pct_of_processed_faces_median} % owned per processed face.`;
+  const pc = selA == null ? null : vm.per_cam[selA];
+  if (!pc) { $('viewsInfo').innerHTML = head + '<br>Select a camera to see its faces.'; $('viewsImg').style.display = 'none'; $('viewsEq').style.display = 'none'; return; }
+  $('viewsInfo').innerHTML = head + `<br><b>#${cams[selA].index}</b> owns ${pc.owned_m2} m²; faces to process: ${pc.faces.join(', ') || 'none'}. ` +
+    'Faces below: dark = not this camera\'s job, bright = owned, yellow = shared margin.';
+  $('viewsImg').src = `${DATA}views/${vm.key}/${selA}.jpg`; $('viewsImg').style.display = 'block';
+  if (vm.equirect) { $('viewsEq').src = `${DATA}views/${vm.key}/eq_${selA}.jpg`; $('viewsEq').style.display = 'block'; } else $('viewsEq').style.display = 'none';
+}
+
+// anchor colouring
+function setAnchorColour(mode) {
+  const col = anchors.rgbFloat || (anchors.rgbFloat = toFloatColours(anchors.rgb));
+  const c = new Float32Array(anchors.n * 3);
+  const ramp = t => { t = Math.min(1, Math.max(0, t)); return [Math.min(1, 1.5 * t), Math.min(1, 1.5 - Math.abs(2 * t - 1) * 1.5 + .3), Math.max(0, 1 - 1.5 * t)]; };
+  for (let i = 0; i < anchors.n; i++) {
+    let r = col[3 * i], g = col[3 * i + 1], b = col[3 * i + 2];
+    if (mode === 'npanos') { const n = new Set(Array.from({ length: obsStart[i + 1] - obsStart[i] }, (_, k) => obs.pano[obsStart[i] + k])).size; [r, g, b] = ramp((n - 2) / 6); }
+    if (mode === 'height') { [r, g, b] = ramp((anchors.xyz[3 * i + 2] - zBase) / 6.5); }
+    c[3 * i] = r; c[3 * i + 1] = g; c[3 * i + 2] = b;
+  }
+  layers.anchors.geometry.setAttribute('color', new THREE.BufferAttribute(c, 3));
+}
+$('anchorColour').addEventListener('change', e => setAnchorColour(e.target.value));
+
+// cut planes
+function setCut(lo, hi) {
+  $('zmin').value = lo; $('zmax').value = hi;
+  clipLo.constant = -(zBase + lo); clipHi.constant = zBase + hi;
+  $('zminv').textContent = lo.toFixed(2) + ' m'; $('zmaxv').textContent = hi.toFixed(2) + ' m';
+}
+$('zmin').addEventListener('input', () => setCut(+$('zmin').value, +$('zmax').value));
+$('zmax').addEventListener('input', () => setCut(+$('zmin').value, +$('zmax').value));
+const storey = f => { const z = cams.filter(c => c.floor === f).map(c => c.floor_z).sort((a, b) => a - b); return z[Math.floor(z.length / 2)] - zBase; };
+$('floor0').onclick = () => setCut(-0.5, storey(0) + 2.2);
+$('floor1').onclick = () => setCut(storey(1) - 0.3, storey(1) + 2.2);
+$('floorAll').onclick = () => setCut(-1, 9);
+
+// point size
+function applyPointSize() {
+  const s = +$('psize').value;
+  for (const [k, o] of Object.entries(layers)) if (o && o.isPoints) o.material.size = (k === 'anchors' ? 0.015 : k === 'views' ? 0.025 : 0.01) * s;
+}
+$('psize').addEventListener('input', applyPointSize);
+
+// ---------- selection ----------
+var selA = null, selB = null, selP = null;
+const panoImg = {};
+function loadPano(i) {
+  if (!panoImg[i]) { panoImg[i] = new Image(); panoImg[i].src = DATA + `panos/${i}.jpg`; }
+  return panoImg[i].complete ? Promise.resolve(panoImg[i]) : new Promise(r => panoImg[i].onload = () => r(panoImg[i]));
+}
+function obsOfPoint(p) { const out = []; for (let k = obsStart[p]; k < obsStart[p + 1]; k++) out.push(k); return out; }
+function sharedAnchors(a, b) {
+  const inA = new Set(obsByPano[a].map(k => obs.pt[k]));
+  return [...new Set(obsByPano[b].map(k => obs.pt[k]).filter(p => inA.has(p)))];
+}
+
+function lineSegments(pairs, colour, opacity = 0.7) {
+  const pos = new Float32Array(pairs.length * 6);
+  pairs.forEach(([a, b], i) => pos.set([...a, ...b], i * 6));
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: colour, transparent: true, opacity }));
+}
+function highlight(points, colour, size = 0.06) {
+  const pos = new Float32Array(points.length * 3);
+  points.forEach((p, i) => pos.set(p, i * 3));
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  return new THREE.Points(g, new THREE.PointsMaterial({ color: colour, size, sizeAttenuation: true, depthTest: false }));
+}
+const P = i => [anchors.xyz[3 * i], anchors.xyz[3 * i + 1], anchors.xyz[3 * i + 2]];
+
+async function drawPano(canvasId, cam, marks) {
+  const cv = $(canvasId), ctx = cv.getContext('2d');
+  if (cam == null) { ctx.clearRect(0, 0, cv.width, cv.height); return; }
+  ctx.drawImage(await loadPano(cam), 0, 0, cv.width, cv.height);
+  const s = cv.width / meta.equirect[0];
+  for (const [x, y, colour, r] of marks) { ctx.beginPath(); ctx.arc(x * s, y * s, r, 0, 7); ctx.fillStyle = colour; ctx.fill(); }
+}
+
+function camInfo(i) { const c = cams[i]; return `#${c.index} ${c.room}, floor ${c.floor}, ${obsByPano[i].length} observations`; }
+
+async function refresh() {
+  layers.rays.clear();
+  $('camA').value = selA ?? ''; $('camB').value = selB ?? '';
+  layers.cams.children.forEach(s => { if (!s.userData.arrow) s.scale.setScalar(s.userData.cam === selA || s.userData.cam === selB ? 2 : 1); });
+  $('infoA').textContent = selA == null ? 'none' : camInfo(selA);
+  $('infoB').textContent = selB == null ? 'none' : camInfo(selB);
+  let hud = '';
+
+  // pair: rays from both cameras to shared anchors
+  let shared = [];
+  if (selA != null && selB != null) {
+    shared = sharedAnchors(selA, selB);
+    const show = shared.length > 300 ? shared.filter((_, i) => i % Math.ceil(shared.length / 300) === 0) : shared;
+    const ca = cams[selA].c, cb = cams[selB].c;
+    layers.rays.add(lineSegments(show.map(p => [ca, P(p)]), 0x4da3ff, 0.35));
+    layers.rays.add(lineSegments(show.map(p => [cb, P(p)]), 0xff8c42, 0.35));
+    layers.rays.add(highlight(shared.map(P), 0xffcc33, 0.05));
+    const d = Math.hypot(ca[0] - cb[0], ca[1] - cb[1], ca[2] - cb[2]);
+    hud = `${shared.length} anchors shared by #${cams[selA].index} and #${cams[selB].index} (${d.toFixed(2)} m apart); ${show.length} rays drawn`;
+  } else if (selA != null) {
+    hud = camInfo(selA);
+  }
+  const sharedSet = new Set(shared);
+  const marks = cam => cam == null ? [] : obsByPano[cam].map(k => [obs.x[k], obs.y[k],
+    obs.pt[k] === selP ? '#ff2d55' : sharedSet.has(obs.pt[k]) ? '#ffcc33' : 'rgba(120,220,255,.65)', obs.pt[k] === selP ? 6 : sharedSet.has(obs.pt[k]) ? 2.5 : 1.6]);
+
+  // single anchor: back-rays from every observing pano
+  const crops = $('crops'); crops.innerHTML = '';
+  if (selP != null) {
+    const ks = obsOfPoint(selP), X = P(selP);
+    const panos = [...new Set(ks.map(k => obs.pano[k]))];
+    layers.rays.add(lineSegments(panos.map(c => [cams[c].c, X]), 0xffcc33, 0.95));
+    layers.rays.add(highlight([X], 0xff2d55, 0.12));
+    const dists = panos.map(c => Math.hypot(...cams[c].c.map((v, j) => v - X[j])));
+    $('infoP').innerHTML = `anchor ${selP}: (${X.map(v => v.toFixed(2)).join(', ')}) m, seen by ${panos.length} panos, ` +
+      `distance ${Math.min(...dists).toFixed(2)}–${Math.max(...dists).toFixed(2)} m`;
+    hud = `anchor ${selP}: back-rays from ${panos.length} panos` + (hud ? ' · ' + hud : '');
+    const onePerPano = panos.map(c => ks.find(k => obs.pano[k] === c));   // overlapping views can see a point twice
+    for (const k of onePerPano) {
+      const fig = document.createElement('figure'); const cv = document.createElement('canvas'); cv.width = cv.height = 160;
+      const cap = document.createElement('figcaption'); cap.textContent = `#${cams[obs.pano[k]].index} ${cams[obs.pano[k]].room}`;
+      fig.append(cv, cap); crops.append(fig);
+      loadPano(obs.pano[k]).then(img => {
+        const s = img.width / meta.equirect[0], x = obs.x[k] * s, y = obs.y[k] * s, ctx = cv.getContext('2d');
+        ctx.imageSmoothingEnabled = false; ctx.drawImage(img, x - 40, y - 40, 80, 80, 0, 0, 160, 160);
+        ctx.strokeStyle = '#ff2d55'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(80, 60); ctx.lineTo(80, 100); ctx.moveTo(60, 80); ctx.lineTo(100, 80); ctx.stroke();
+      });
+    }
+  } else { $('infoP').textContent = 'none'; }
+  if (viewsOn()) { colourViews(); drawViewsPanel(); }
+  if (vmOn()) {                                          // selected camera outside the height cut: cut to its storey
+    const cz = selA != null ? cams[selA].c[2] : 0;          // ... or the cut keeps the storey above / the roof, which hides the room
+    if (selA != null && (!clipOk(new THREE.Vector3(...cams[selA].c)) || clipHi.constant > cz + 1.8)) $(cams[selA].floor === 0 ? 'floor0' : 'floor1').click();
+    colourVp(); drawVmPanel(); }
+  $('hud').textContent = hud;
+  drawDepthGrid();
+  drawPano('panoA', selA, marks(selA)); drawPano('panoB', selB, marks(selB));
+}
+
+$('camA').onchange = e => { selA = e.target.value === '' ? null : +e.target.value; refresh(); };
+$('camB').onchange = e => { selB = e.target.value === '' ? null : +e.target.value; refresh(); };
+$('clearSel').onclick = () => { selA = selB = selP = null; refresh(); };
+
+// picking in 3D
+const ray = new THREE.Raycaster(); const mouse = new THREE.Vector2(); let downAt = null;
+renderer.domElement.addEventListener('pointerdown', e => downAt = [e.clientX, e.clientY]);
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  mouse.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(mouse, camera);
+  if (layers.cams.visible) {
+    const hit = ray.intersectObjects(layers.cams.children.filter(o => !o.userData.arrow))[0];
+    if (hit) { const c = hit.object.userData.cam; if (e.shiftKey) selB = c; else { selA = c; } refresh(); return; }
+  }
+  if (vp && vp.obj.visible) {
+    const h = ray.intersectObject(vp.obj).find(h => clipOk(h.point));
+    if (h) { const o = vp.owner[h.faceIndex]; selA = o >= 0 ? o : null; selP = null; refresh();
+      $('hud').textContent = o >= 0 ? `surface owned by #${cams[o].index} (${cams[o].room})` : 'surface owned by no camera'; return; }
+  }
+  if (layers.views && layers.views.visible) {
+    ray.params.Points.threshold = 0.03 * camera.position.distanceTo(controls.target) / 10;
+    const v = views[layers.views.userData.views];
+    const hits = ray.intersectObject(layers.views).filter(h => clipOk(h.point));
+    if (hits.length) { const o = v.owner[hits[0].index];
+      if (o >= 0) { selA = o; selP = null; refresh();
+        $('hud').textContent = `surface point owned by #${cams[o].index} (${cams[o].room}), cube face ${['front', 'right', 'back', 'left', 'up', 'down'][v.face[hits[0].index]]}`; }
+      return; }
+  }
+  if (layers.anchors.visible) {
+    ray.params.Points.threshold = 0.04 * camera.position.distanceTo(controls.target) / 10;
+    const hits = ray.intersectObject(layers.anchors).filter(h => clipOk(h.point));
+    if (hits.length) { selP = hits[0].index; refresh(); }
+  }
+});
+const clipOk = p => p.z >= -clipLo.constant && p.z <= clipHi.constant;
+
+// picking in the pano images: nearest observation of that pano
+for (const [id, which] of [['panoA', 'A'], ['panoB', 'B']]) {
+  $(id).addEventListener('click', e => {
+    const cam = which === 'A' ? selA : selB; if (cam == null) return;
+    const r = e.target.getBoundingClientRect(), s = meta.equirect[0] / r.width;
+    const x = (e.clientX - r.left) * s, y = (e.clientY - r.top) * s;
+    let best = null, bd = 1e9;
+    for (const k of obsByPano[cam]) { const d = (obs.x[k] - x) ** 2 + (obs.y[k] - y) ** 2; if (d < bd) { bd = d; best = k; } }
+    if (best != null && bd < 60 ** 2) { selP = obs.pt[best]; refresh(); }
+  });
+}
+
+// focus
+window.addEventListener('keydown', e => {
+  if (e.key !== 'f' && e.key !== 'F') return;
+  const t = selP != null ? P(selP) : selA != null ? cams[selA].c : null; if (!t) return;
+  const off = camera.position.clone().sub(controls.target).setLength(4);
+  controls.target.set(...t); camera.position.copy(controls.target).add(off);
+});
+
+function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); }
+init().then(async () => {
+  const q = new URLSearchParams(location.search);
+  if (q.get('floor') === '0') $('floor0').click(); else if (q.get('floor') === '1') $('floor1').click();
+  if (q.get('vmesh') === '1') { $('L_vmesh').checked = true; await setVmesh(); }
+  if (q.get('cam') !== null) { const i = cams.findIndex(c => c.index === +q.get('cam')); if (i >= 0) selA = i; }
+  refresh(); loop(); }).catch(err => { $('capinfo').textContent = 'Failed to load data: ' + err; loading(false); });
+</script>
+</body>
+</html>

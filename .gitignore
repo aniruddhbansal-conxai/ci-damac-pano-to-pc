@@ -1,0 +1,22 @@
+# credentials (Matterport API / SDK keys)
+.env
+.env.*
+
+# environments, caches
+.venv/
+__pycache__/
+*.pyc
+
+# captures, run outputs, evaluation data, pictures (large; Matterport data)
+data/
+outputs/
+runs/
+imgs/
+logs/
+viewer/data/
+
+# third-party code (installed separately, see docs/pipeline_reference.md)
+third_party/
+
+# archives
+*.zip

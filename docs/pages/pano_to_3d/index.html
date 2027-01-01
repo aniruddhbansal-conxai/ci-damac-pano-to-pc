@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Panoramas to 3D</title>
+<meta name="claude:search" content="Explainer page of a pipeline that turns 360-degree Matterport panoramas of a villa into one metric 3D mesh. It shows the pipeline as a flowchart, the current accuracy per stage as bar charts, example images, open challenges and how the versions evolved. Reads like a newspaper graphics page about a 3D reconstruction project.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffe3dc,#1c1512);--ink:light-dark(#1a1817,#f4e9e4);--soft:light-dark(#fff4f0,#261c18);--mute:light-dark(#5b4f4b,#c4b3ac);--teal:light-dark(#0d7680,#4cc0c8);--claret:light-dark(#990f3d,#ec6a8f);--line:light-dark(#e9bfb3,#4a3630)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Libre Franklin",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.alt{background:var(--soft)}
+h1{font-size:clamp(32px,5vw,52px);line-height:1.05;font-weight:800;margin:0 0 14px;max-width:22ch}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.1;font-weight:800;margin:0 0 12px}
+h3{font-size:18px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+.lead{font-size:18px;color:var(--mute);max-width:64ch}
+nav.scroll{display:flex;gap:18px;overflow-x:auto;padding:10px 0;font-size:15px;white-space:nowrap}
+nav a{color:var(--teal);text-decoration:none;font-weight:600}
+nav a:hover,nav a:focus-visible{text-decoration:underline}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:18px;margin:22px 0 6px}
+.fig b{display:block;font-size:clamp(28px,4vw,40px);font-weight:800;line-height:1}
+.fig span{color:var(--mute);font-size:14px}
+.fig b.hi{color:var(--claret)}
+figure{margin:22px 0 0}
+figcaption{font-size:14px;color:var(--mute);margin-top:8px;max-width:80ch}
+.scroll{overflow-x:auto}
+svg.flow{display:block;width:100%;min-width:880px;height:auto;color:var(--ink)}
+.bars{display:grid;gap:10px;margin-top:8px}
+.bar{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) 4.5em;gap:10px;align-items:center;font-size:15px}
+.bar i{display:block;height:22px;background:var(--teal);border-radius:0 3px 3px 0}
+.bar.end i{background:var(--claret)}
+.bar em{font-style:normal;font-weight:600;text-align:right}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:28px}
+img{max-width:100%;height:auto;display:block;border-radius:4px}
+.stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:22px 28px;margin-top:10px}
+.stages div{border-top:3px solid var(--teal);padding-top:10px}
+.stages p{font-size:15px;margin:0}
+.stages .k{font-size:13px;color:var(--mute);margin-bottom:4px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--mute)}
+td b{color:var(--claret)}
+ul{margin:6px 0 0;padding-left:20px;max-width:75ch}li{margin:4px 0}
+code{font-size:14px;overflow-wrap:anywhere;background:light-dark(#fbd5ca,#33241f);padding:1px 4px;border-radius:3px}
+.note{font-size:14px;color:var(--mute)}
+a{color:var(--teal)}
+html{scroll-padding-top:20px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}.bar{grid-template-columns:minmax(0,8em) minmax(0,1fr) 4em;font-size:14px}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band">
+<div class="wrap">
+<h1>65 panoramas become one metric 3D model, accurate to 3 cm</h1>
+<p class="lead">Matterport 360° panoramas of villa T243 (Damac Lagoons) are turned into one consistent mesh of the whole villa, without paid 3D exports. Every panorama then shares the same surface: the base for snag detection with an <a id="ov-link" href="#next">optimal view</a>.</p>
+<nav class="scroll" aria-label="Sections"><a href="#flow">Pipeline</a><a href="#accuracy">Accuracy</a><a href="#examples">Examples</a><a href="#stages">Stages</a><a href="#challenges">Challenges</a><a href="#next">Next steps</a><a href="#history">History</a><a href="#files">Files</a></nav>
+<div class="figs">
+<div class="fig"><b class="hi">3.1 cm</b><span>median depth error of the fused surface</span></div>
+<div class="fig"><b>22 cm</b><span>error at the 90th percentile (edges, thin parts)</span></div>
+<div class="fig"><b>9.6 M</b><span>triangles in the fused mesh, 2 storeys</span></div>
+<div class="fig"><b>MoGe-1</b><span>depth model (MIT licence)</span></div>
+</div>
+
+<figure id="flow">
+<div class="scroll">
+<svg class="flow" viewBox="0 0 1200 330" role="img" aria-label="Pipeline flow: panoramas and Matterport poses go through matching, anchors, depth with five corrections, a neighbour check and fusion into one mesh that is drawn back into every panorama.">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Libre Franklin,system-ui,sans-serif" font-size="13" fill="currentColor">
+<!-- inputs -->
+<rect x="10" y="40" width="130" height="58" rx="6" fill="none" stroke="currentColor" stroke-dasharray="4 3"/>
+<text x="75" y="64" text-anchor="middle" font-weight="600">65 panoramas</text><text x="75" y="82" text-anchor="middle">4096 × 2048 px</text>
+<rect x="10" y="210" width="130" height="58" rx="6" fill="none" stroke="currentColor" stroke-dasharray="4 3"/>
+<text x="75" y="234" text-anchor="middle" font-weight="600">Matterport poses</text><text x="75" y="252" text-anchor="middle">+ storey heights</text>
+<!-- 1 matching -->
+<rect x="190" y="40" width="150" height="58" rx="6" fill="var(--teal)" opacity=".14"/><rect x="190" y="40" width="150" height="58" rx="6" fill="none" stroke="var(--teal)" stroke-width="2"/>
+<text x="265" y="64" text-anchor="middle" font-weight="800">1 Matching</text><text x="265" y="82" text-anchor="middle">SuperPoint + LightGlue</text>
+<!-- 2 anchors -->
+<rect x="190" y="210" width="150" height="58" rx="6" fill="var(--teal)" opacity=".14"/><rect x="190" y="210" width="150" height="58" rx="6" fill="none" stroke="var(--teal)" stroke-width="2"/>
+<text x="265" y="234" text-anchor="middle" font-weight="800">2 Anchors</text><text x="265" y="252" text-anchor="middle">triangulated 3D points</text>
+<line x1="140" y1="69" x2="186" y2="69" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="140" y1="239" x2="186" y2="239" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="265" y1="98" x2="265" y2="205" stroke="currentColor" marker-end="url(#ar)"/><text x="272" y="156">matches</text>
+<!-- 3 depth block -->
+<rect x="390" y="20" width="430" height="290" rx="8" fill="none" stroke="var(--teal)" stroke-width="2"/>
+<text x="405" y="44" font-weight="800">3 Depth per panorama</text>
+<g>
+<rect x="405" y="60" width="180" height="40" rx="5" fill="var(--teal)" opacity=".14"/><text x="495" y="85" text-anchor="middle">MoGe-1 relative depth</text>
+<rect x="405" y="118" width="180" height="40" rx="5" fill="var(--teal)" opacity=".14"/><text x="495" y="143" text-anchor="middle">scale fit to anchors</text>
+<rect x="405" y="176" width="180" height="40" rx="5" fill="var(--teal)" opacity=".14"/><text x="495" y="201" text-anchor="middle">glass masked</text>
+<rect x="625" y="60" width="180" height="40" rx="5" fill="var(--teal)" opacity=".14"/><text x="715" y="85" text-anchor="middle">local scale map</text>
+<rect x="625" y="118" width="180" height="40" rx="5" fill="var(--teal)" opacity=".14"/><text x="715" y="143" text-anchor="middle">planes replace depth</text>
+<rect x="625" y="176" width="180" height="40" rx="5" fill="var(--teal)" opacity=".14"/><text x="715" y="201" text-anchor="middle">consensus with neighbours</text>
+<line x1="495" y1="100" x2="495" y2="114" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="495" y1="158" x2="495" y2="172" stroke="currentColor" marker-end="url(#ar)"/>
+<path d="M585 196 H605 V80 H621" fill="none" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="715" y1="100" x2="715" y2="114" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="715" y1="158" x2="715" y2="172" stroke="currentColor" marker-end="url(#ar)"/>
+<text x="405" y="250" fill="var(--mute)">error after each step (median):</text>
+<text x="405" y="272" font-weight="600">5.0 → 4.2 → 3.9 → 3.7 cm</text>
+<text x="405" y="294" fill="var(--mute)">scale fit · scale map · planes · consensus</text>
+</g>
+<path d="M340 239 H370 V138 H401" fill="none" stroke="currentColor" marker-end="url(#ar)"/><text x="346" y="229">scale</text>
+<!-- 4 check -->
+<rect x="860" y="60" width="150" height="58" rx="6" fill="var(--teal)" opacity=".14"/><rect x="860" y="60" width="150" height="58" rx="6" fill="none" stroke="var(--teal)" stroke-width="2"/>
+<text x="935" y="84" text-anchor="middle" font-weight="800">4 Point cloud</text><text x="935" y="102" text-anchor="middle">checked by 8 neighbours</text>
+<line x1="820" y1="89" x2="856" y2="89" stroke="currentColor" marker-end="url(#ar)"/><text x="823" y="80" font-size="12">metric</text>
+<!-- 5 fusion -->
+<rect x="860" y="176" width="150" height="70" rx="6" fill="var(--claret)" opacity=".14"/><rect x="860" y="176" width="150" height="70" rx="6" fill="none" stroke="var(--claret)" stroke-width="2"/>
+<text x="935" y="200" text-anchor="middle" font-weight="800">5 Fused surface</text><text x="935" y="218" text-anchor="middle">one mesh, all panos</text><text x="935" y="236" text-anchor="middle" font-weight="600">3.1 cm</text>
+<line x1="935" y1="118" x2="935" y2="172" stroke="currentColor" marker-end="url(#ar)"/><text x="942" y="152" font-size="12">kept pixels</text>
+<!-- outputs -->
+<rect x="1050" y="176" width="140" height="70" rx="6" fill="none" stroke="currentColor" stroke-dasharray="4 3"/>
+<text x="1120" y="200" text-anchor="middle" font-weight="600">Mesh + depth</text><text x="1120" y="218" text-anchor="middle">per panorama,</text><text x="1120" y="236" text-anchor="middle">all consistent</text>
+<line x1="1010" y1="211" x2="1046" y2="211" stroke="currentColor" marker-end="url(#ar)"/>
+<text x="1120" y="275" text-anchor="middle" fill="var(--claret)" font-weight="600">→ optimal view</text>
+</g>
+</svg>
+</div>
+<figcaption>Current pipeline (run G). Depth comes from one panorama at a time and is corrected step by step with geometry and with the other panoramas; fusion then averages all panoramas into one surface, which is drawn back into every panorama so they all agree.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band alt" id="accuracy">
+<div class="wrap">
+<h2>Each step removes error; fusion removes the most</h2>
+<p>Depth error against Matterport's own 3D (22 panoramas, used only for evaluation, never in the pipeline), after each stage of run G. Window glass is left out (Matterport's rays pass through it).</p>
+<div class="two">
+<div>
+<h3>All surfaces, median</h3>
+<div class="bars" id="b-all"></div>
+</div>
+<div>
+<h3>Surfaces 4–8 m away, median</h3>
+<div class="bars" id="b-far"></div>
+</div>
+</div>
+<h3 style="margin-top:28px">Fused surface by surface type, median</h3>
+<div class="bars" id="b-cls"></div>
+<p class="note" style="margin-top:12px">At the 90th percentile the fused surface is 22 cm off overall and about 1 m on "other" (furniture edges, rails, frames, openings): the open problem.</p>
+</div>
+</section>
+
+<section class="band" id="examples">
+<div class="wrap">
+<h2>One surface, shared by every panorama</h2>
+<div class="two">
+<figure><img src="pano_26.jpg" alt="Panorama 26: living room with glass doors, staircase and kitchen" loading="lazy"><img src="surface_26.jpg" alt="The fused surface drawn into panorama 26 as depth, coloured near to far" loading="lazy" style="margin-top:6px"><figcaption>Panorama #26 (living room) and the fused mesh drawn back into it as depth (red near, green far). Black gaps: no surface, e.g. the view through glass doors.</figcaption></figure>
+<figure><img src="plan_storey0.jpg" alt="Top-down cut through the ground-floor point cloud with camera positions" loading="lazy"><figcaption>Ground floor seen from above: the point cloud cut at wall height (grey), anchors (red) and the 35 camera positions (blue). 2 cm per pixel; outdoor areas at both ends.</figcaption></figure>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="stages">
+<div class="wrap">
+<h2>What each stage does</h2>
+<div class="stages" id="stage-list"></div>
+</div>
+</section>
+
+<section class="band" id="challenges">
+<div class="wrap">
+<h2>Open challenges</h2>
+<table class="stack">
+<thead><tr><th>Challenge</th><th>Effect today</th><th>Cause</th></tr></thead>
+<tbody id="ch"></tbody>
+</table>
+</div>
+</section>
+
+<section class="band alt" id="next">
+<div class="wrap">
+<h2>Next steps</h2>
+<ul id="nx"></ul>
+<p style="margin-top:16px">The mesh feeds the <a id="ov-link2" href="#files">optimal-view pipeline</a>, which assigns every surface part to the camera that sees it best.</p>
+</div>
+</section>
+
+<section class="band" id="history">
+<div class="wrap">
+<h2>How it got here: median error from 6.8 to 3.1 cm</h2>
+<p>Same evaluation for every run. Runs A–E used MoGe-2 depth; run G, the current one, uses MoGe-1.</p>
+<div class="bars" id="b-runs"></div>
+</div>
+</section>
+
+<section class="band alt" id="files">
+<div class="wrap">
+<h2>Where to find things</h2>
+<ul>
+<li>Repo <code>ci-damac-pano-to-pc</code>; overview <code>docs/pipeline_overview.md</code>, details <code>docs/pipeline_reference.md</code>, plan and findings <code>plan.md</code>.</li>
+<li>Current run: <code>outputs/T243_G/</code> (<code>surface/mesh.ply</code> fused mesh, <code>surface/depth/</code> depth per panorama, <code>phase2/dense/</code> point cloud).</li>
+<li>Code: <code>scripts/p1_*</code> matching, <code>scripts/p2_*</code> anchors, depth, corrections, neighbour check, <code>scripts/p3_surface.py</code> fusion; evaluation in <code>tools/</code>.</li>
+<li>Local 3D viewer: <code>bash tools/serve_viewer.sh</code>.</li>
+</ul>
+<p class="note">Status 1 January 2027 · pilot capture T243, 65 panoramas, 2 storeys.</p>
+</div>
+</section>
+
+<script>
+{
+const bars=(id,rows,max,unit)=>{document.getElementById(id).innerHTML=rows.map(([l,v,end])=>`<div class="bar${end?' end':''}"><span>${l}</span><i style="width:${(100*v/max).toFixed(1)}%"></i><em>${v.toFixed(1)} ${unit}</em></div>`).join('')};
+bars('b-all',[['scale fit',5.0],['+ scale map',4.2],['+ planes',3.9],['+ consensus',3.7],['fused surface',3.1,1]],5.0,'cm');
+bars('b-far',[['scale fit',13.2],['+ scale map',8.8],['+ planes',8.0],['+ consensus',7.1],['fused surface',4.5,1]],13.2,'cm');
+bars('b-cls',[['floor',1.5],['wall',2.8],['ceiling',5.5],['other',5.5]],5.5,'cm');
+bars('b-runs',[['A baseline',6.8],['B floor / wall hints',5.4],['C glass, planes',4.9],['D scale map, consensus',3.6],['E more complete',4.1],['E fused surface',2.9],['G MoGe-1',4.0],['G fused surface',3.1,1]],6.8,'cm');
+const st=[
+['1 Matching','Same points in neighbouring panoramas','SuperPoint keypoints and LightGlue matching on 12 perspective crops per panorama; low-contrast keypoints removed; matches checked against the known camera poses.'],
+['2 Anchors','Sparse metric 3D points','Matches triangulated with Matterport poses (about 37,000 points after cleaning); views through window glass set aside. They fix the scale of the depth.'],
+['3 Depth','Dense metric depth per panorama','MoGe-1 predicts relative depth on 12 views per panorama, merged into one 360° map. Scaled to the anchors (9 numbers per panorama), then glass masked, a local scale map, planes for floor, walls, doors and panes, and consensus with neighbouring panoramas.'],
+['4 Point cloud','Checked points','Each pixel is projected into up to 8 neighbouring panoramas: kept if they agree, rejected if one sees through it. 9.7 M points at 1 cm.'],
+['5 Fused surface','One mesh for all panoramas','All panoramas vote in one volume of 2 cm cells (±10 cm around each surface), close and head-on views counting most; a view that sees through a stray surface removes it. The mesh is drawn back into every panorama as its depth.']];
+document.getElementById('stage-list').innerHTML=st.map(([t,k,d])=>`<div><h3>${t}</h3><p class="k">${k}</p><p>${d}</p></div>`).join('');
+const ch=[
+['Thin parts collapse in fusion','Interior walls, doors, glass merge into one sheet or a wrinkled double; 36 % of wall area is seen from both sides of one sheet','Fusion band of ±10 cm is wider than half a thin wall: both rooms vote on the same cells'],
+['Wrinkled surface','Folds a few cm deep where panoramas disagree by more than 10 cm','Fusion averages only within its band'],
+['Holes in the mesh','4 % of the true surface (Garage 25 %, ceilings 7 %)','Pixels rejected by the neighbour check with no other panorama covering them'],
+['"Other" surfaces','Median 5.5 cm, but about 1 m at the 90th percentile','Edges, rails, frames, furniture: thin or textureless detail'],
+['Window panes','Placed up to ~30 cm apart by different panoramas','Each panorama fits its own pane plane'],
+['Scale far from anchors','Single panoramas off by several cm (e.g. #49)','The 9-number scale model extrapolates where no anchors are'],
+['Licence of keypoints','SuperPoint weights are non-commercial','A permissive keypoint model is still to be swapped in'],
+['One villa only','All settings fitted on T243','Needs a second villa to confirm']];
+document.getElementById('ch').innerHTML=ch.map(r=>`<tr>${r.map((c,i)=>i?`<td>${c}</td>`:`<td><b>${c}</b></td>`).join('')}</tr>`).join('');
+const nx=['Side-aware fusion: each view updates only the side of the surface it looks at, so thin walls keep both faces and folds disappear (next reconstruction run).','Villa-wide planes shared by all panoramas; snap the fused mesh to them (ceilings, walls).','Shared window-pane planes across panoramas.','A permissive keypoint model, then a second villa with unchanged settings.'];
+document.getElementById('nx').innerHTML=nx.map(t=>`<li>${t}</li>`).join('');
+}
+</script>
+</body>
+</html>

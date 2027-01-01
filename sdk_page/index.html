@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Matterport SDK export</title>
+<style>html,body,iframe{margin:0;width:100%;height:100%;border:0}</style>
+<script src="https://static.matterport.com/showcase-sdk/latest.js"></script>
+</head>
+<body>
+<iframe id="showcase" allow="xr-spatial-tracking"></iframe>
+<script>
+  // Query string: ?m=<model_id>&key=<sdk key>
+  const params = new URLSearchParams(location.search);
+  const key = params.get('key');
+  const iframe = document.getElementById('showcase');
+  iframe.src = `https://my.matterport.com/show?m=${params.get('m')}&applicationKey=${key}&play=1&qs=1&title=0&brand=0&help=0&mls=2`;
+  window.sdkReady = new Promise((resolve, reject) => {
+    iframe.addEventListener('load', () => window.MP_SDK.connect(iframe, key, '').then(resolve, reject));
+  });
+</script>
+</body>
+</html>
